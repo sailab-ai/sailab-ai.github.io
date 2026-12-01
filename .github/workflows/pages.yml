@@ -1,0 +1,71 @@
+name: Deploy site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  repository_dispatch:
+    types: [nablamimic-updated]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Lab site
+        uses: actions/checkout@v4
+        with:
+          path: lab
+      - name: Project pages
+        uses: actions/checkout@v4
+        with:
+          repository: OamIcs/NablaMimic_pages
+          ref: main
+          path: pages-src
+          ssh-key: ${{ secrets.NABLAMIMIC_PAGES_DEPLOY_KEY }}
+      - name: Assemble and minify site
+        run: |
+          mkdir -p _site/nablamimic _site/nablapo
+          rsync -a --exclude .git --exclude .github --exclude README.md lab/ _site/
+          rsync -a --exclude .git --exclude .github --exclude README.md --exclude /nablapo/ --exclude /nablaengine/ pages-src/ _site/nablamimic/
+          rsync -a pages-src/nablapo/ _site/nablapo/
+
+          BANNER='/*! Copyright (c) 2026 UC Davis SAI Lab. All rights reserved. Proprietary design and code; do not copy or repurpose as a template. */'
+          npm install --prefix /tmp/esb --no-save --no-audit --no-fund esbuild@0.24.2
+          ESB="/tmp/esb/node_modules/.bin/esbuild"
+          find _site/nablamimic _site/nablapo -type f -name '*.js' | while read -r js; do
+            "$ESB" "$js" --minify --target=es2018 --legal-comments=none --banner:js="$BANNER" > "${js}.min"
+            mv "${js}.min" "$js"
+          done
+          find _site/nablamimic _site/nablapo -type f -name '*.css' | while read -r css; do
+            "$ESB" "$css" --minify --legal-comments=none --banner:css="$BANNER" > "${css}.min"
+            mv "${css}.min" "$css"
+          done
+          for html in _site/nablamimic/index.html _site/nablapo/index.html; do
+            if [ -f "$html" ]; then
+              perl -0777 -pe 's/<!--.*?-->//gs; s/^<!doctype html>/<!doctype html>\n<!-- Copyright (c) 2026 UC Davis SAI Lab. All rights reserved. Proprietary design and code; do not copy or repurpose as a template. -->/i' "$html" > "${html}.tmp"
+              mv "${html}.tmp" "$html"
+            fi
+          done
+          touch _site/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
